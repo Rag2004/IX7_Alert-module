@@ -106,22 +106,24 @@ def alerts_from_snapshot(snapshot: dict[str, Any] | None) -> list[dict[str, Any]
         )
 
     desk = _num((snapshot.get("desk_pnl") or {}).get("total"))
-    broker = _num((snapshot.get("broker_pnl") or {}).get("total"))
-    mismatch, threshold = pnl_is_mismatch(desk, broker)
-    if mismatch:
-        delta = round(desk - broker, 2)
-        events.append(
-            _event(
-                event_id=f"pnl:{pnl_fingerprint(snapshot, delta)}",
-                kind=KIND_PNL,
-                title="PnL mismatch",
-                message=(
-                    f"PnL mismatch · desk {desk:.2f} · broker {broker:.2f} · "
-                    f"delta {delta:.2f} · threshold {threshold:.2f}"
-                ),
-                meta={"desk_total": desk, "broker_total": broker, "delta": delta, "threshold": threshold},
+    broker_pnl = snapshot.get("broker_pnl")
+    if isinstance(broker_pnl, dict) and "total" in broker_pnl:
+        broker = _num(broker_pnl.get("total"))
+        mismatch, threshold = pnl_is_mismatch(desk, broker)
+        if mismatch:
+            delta = round(desk - broker, 2)
+            events.append(
+                _event(
+                    event_id=f"pnl:{pnl_fingerprint(snapshot, delta)}",
+                    kind=KIND_PNL,
+                    title="PnL mismatch",
+                    message=(
+                        f"PnL mismatch · desk {desk:.2f} · broker {broker:.2f} · "
+                        f"delta {delta:.2f} · threshold {threshold:.2f}"
+                    ),
+                    meta={"desk_total": desk, "broker_total": broker, "delta": delta, "threshold": threshold},
+                )
             )
-        )
     return events
 
 

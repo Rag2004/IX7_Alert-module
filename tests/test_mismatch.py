@@ -51,6 +51,17 @@ def test_pnl_delta_above_band_emits_pnl_mismatch():
     assert "threshold 1000.00" in events[0]["message"]
 
 
+def test_qty_delta_without_broker_pnl_does_not_invent_a_pnl_alert():
+    events = alerts_from_snapshot(
+        {
+            "desk_pnl": {"total": 25000},
+            "qty_mismatches": [{"security_id": "1", "symbol": "NIFTY", "delta": 1}],
+            "internal_qty_mismatches": [],
+        }
+    )
+    assert [event["kind"] for event in events] == ["position_mismatch"]
+
+
 def test_fingerprint_gate_holds_for_the_window():
     gate = FingerprintGate(1800)
     assert gate.allow("pos:1", 0) is True

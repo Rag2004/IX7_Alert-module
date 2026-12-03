@@ -20,7 +20,7 @@ orders and it does not call the broker.
 | Sounds | `GET /sounds/broker-rms.mp3`, `entry-exit.mp3`, `target.mp3`, `sl.mp3` |
 | Executions | Redis `stream:executions`, consumer group `alert-module` |
 | RMS rejects | Redis `stream:rejections`, same group |
-| Snapshot | `GET {BACKEND_URL}/api/reconciliation/broker-snapshot?broker={BROKER_ID}` |
+| Snapshot | `GET {BACKEND_URL}/api/reconciliation/broker-snapshot` on Server stack QuantEngine_Backend |
 | Desk build | `ALERT_MODULE_DIR` pointing at this repo |
 
 ## Closed set
