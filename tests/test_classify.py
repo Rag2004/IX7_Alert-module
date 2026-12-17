@@ -68,9 +68,56 @@ def test_rms_rejection_is_a_message():
     assert "99" in event["message"]
 
 
-def test_rejected_cancelled_and_pending_emit_nothing():
-    for status in ("REJECTED", "CANCELLED", "PENDING", "FEED_TIMEOUT"):
-        assert classify_execution({"execution_id": "x", "status": status, "order_class": "ENTRY"}) is None
+KOTAK_REJECT = {
+    "execution_id": "x1",
+    "order_id": "",
+    "status": "REJECTED",
+    "broker_status": "INSUFFICIENT_MARGIN",
+    "rejection_reason": "Margin shortfall",
+    "strategy_id": "SN",
+    "security_id": "99",
+    "side": "SELL",
+    "quantity": "75",
+    "order_class": "ENTRY",
+    "underlying": "NIFTY",
+    "expiry": "2026-12-24",
+    "strike": "26000.0",
+    "option_type": "CE",
+}
+
+
+def test_broker_rejection_is_a_message_with_the_reason():
+    event = classify_execution(KOTAK_REJECT)
+    assert event["kind"] == "broker_reject"
+    assert event["silent"] is False
+    assert event["message"] == "SN · ENTRY SELL 75 NIFTY 2026-12-24 26000 CE · Margin shortfall"
+
+
+def test_refused_price_change_is_a_broker_rejection():
+    event = classify_execution(
+        {**KOTAK_REJECT, "status": "CANCELLED", "broker_status": "KOTAK_MODIFY_REJECTED", "order_class": "EXIT"}
+    )
+    assert event["kind"] == "broker_reject"
+    assert "price change refused" in event["message"]
+
+
+def test_orders_the_desk_stopped_emit_nothing():
+    for status, broker_status in (
+        ("REJECTED", "CANCELLED"),
+        ("REJECTED", "ACCOUNT_DISABLED"),
+        ("CANCELLED", "KOTAK_ENTRY_CHASE_EXHAUSTED"),
+        ("PENDING", "WORKING"),
+    ):
+        fields = {**KOTAK_REJECT, "status": status, "broker_status": broker_status}
+        assert classify_execution(fields) is None
+
+
+def test_one_rejected_order_published_twice_emits_once():
+    seen: set[str] = set()
+    first = {**KOTAK_REJECT, "order_id": "K1"}
+    again = {**first, "execution_id": "x2"}
+    assert take_once(classify_execution(first), seen) is not None
+    assert take_once(classify_execution(again), seen) is None
 
 
 def test_duplicate_execution_id_emits_once():

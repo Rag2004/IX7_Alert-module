@@ -34,6 +34,15 @@ class AlertHub:
             return
         asyncio.run_coroutine_threadsafe(self._broadcast(event), loop)
 
+    def clear(self, ids: list[str]) -> None:
+        """Take resolved messages off the dashboard."""
+        if not ids:
+            return
+        gone = set(ids)
+        for item in [item for item in self.recent if item.get("id") in gone]:
+            self.recent.remove(item)
+        self.publish({"id": f"clear:{ids[0]}", "kind": "cleared", "silent": True, "clears": list(ids)})
+
     async def _broadcast(self, event: dict[str, Any]) -> None:
         dead: list[Any] = []
         for websocket in list(self._clients):

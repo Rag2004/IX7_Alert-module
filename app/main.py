@@ -1,4 +1,4 @@
-"""Alert service. Sounds and the three message kinds only."""
+"""Alert service. Sounds and the four message kinds only."""
 from __future__ import annotations
 
 import asyncio
@@ -12,12 +12,14 @@ from fastapi.staticfiles import StaticFiles
 from app.config import SOUNDS_DIR, settings
 from app.consumer import consumer_loop
 from app.hub import hub
-from app.poller import mismatch_loop
+from app.poller import pnl_loop, position_loop
 
 logging.basicConfig(
     level=getattr(logging, settings.LOG_LEVEL, logging.INFO),
     format="%(asctime)s %(levelname)-8s %(name)s %(message)s",
 )
+# One line per poll would bury the messages that matter.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
 app = FastAPI(title="Alert Service", version="0.1.0")
@@ -51,7 +53,8 @@ async def ws_alerts(websocket: WebSocket):
 def startup():
     hub.bind(asyncio.get_event_loop())
     threading.Thread(target=consumer_loop, name="alert-consumer", daemon=True).start()
-    threading.Thread(target=mismatch_loop, name="alert-mismatch", daemon=True).start()
+    threading.Thread(target=position_loop, name="alert-position", daemon=True).start()
+    threading.Thread(target=pnl_loop, name="alert-pnl", daemon=True).start()
     logger.info("alert_service listening on %s", settings.ALERT_SERVICE_PORT)
 
 

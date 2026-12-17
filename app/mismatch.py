@@ -1,4 +1,4 @@
-"""Position and PnL mismatch alerts from a backend broker snapshot."""
+"""Position alerts from the recon rows and PnL alerts from the backend broker snapshot."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -36,107 +36,111 @@ def _num(value: object) -> float:
         return 0.0
 
 
-def _row_label(row: dict[str, Any]) -> str:
-    symbol = str(row.get("symbol") or row.get("contract_label") or row.get("security_id") or "").strip()
-    delta = row.get("delta")
-    if symbol and delta is not None:
-        return f"{symbol} delta {delta}"
-    if symbol:
-        return symbol
-    if delta is not None:
-        return f"delta {delta}"
-    return "qty"
-
-
-def position_fingerprint(snapshot: dict[str, Any]) -> str:
-    parts: list[str] = []
-    for row in snapshot.get("qty_mismatches") or []:
-        if isinstance(row, dict):
-            parts.append(f"ext:{row.get('security_id')}:{row.get('delta')}")
-    for row in snapshot.get("internal_qty_mismatches") or []:
-        if isinstance(row, dict):
-            parts.append(f"int:{row.get('strategy_id')}:{row.get('security_id')}:{row.get('delta')}")
-    broker = snapshot.get("broker") or ""
-    return f"{broker}|qty|" + "|".join(sorted(parts))
-
-
-def pnl_fingerprint(snapshot: dict[str, Any], delta: float) -> str:
-    broker = snapshot.get("broker") or ""
-    return f"{broker}|pnl:{round(delta, 2)}"
-
-
-def _event(
-    *,
-    event_id: str,
-    kind: str,
-    title: str,
-    message: str,
-    meta: dict[str, Any],
-) -> dict[str, Any]:
+def _event(*, key: str, kind: str, title: str, message: str, meta: dict[str, Any]) -> dict[str, Any]:
+    """``key`` names the problem. The tracker gives each occurrence its own id."""
     return {
-        "id": event_id,
+        "key": key,
         "ts": datetime.now(timezone.utc).isoformat(),
         "kind": kind,
         "silent": False,
         "title": title,
         "message": message,
-        "strategy_id": "",
-        "security_id": "",
+        "strategy_id": str(meta.get("strategy_id") or ""),
+        "security_id": str(meta.get("security_id") or ""),
         "meta": meta,
     }
 
 
-def alerts_from_snapshot(snapshot: dict[str, Any] | None) -> list[dict[str, Any]]:
-    """Position on any qty delta. PnL on the smaller of ₹1000 and 10% of |broker total|."""
-    if not isinstance(snapshot, dict):
-        return []
-    events: list[dict[str, Any]] = []
-    qty_rows = [row for row in (snapshot.get("qty_mismatches") or []) if isinstance(row, dict)]
-    internal_rows = [row for row in (snapshot.get("internal_qty_mismatches") or []) if isinstance(row, dict)]
-    if qty_rows or internal_rows:
-        labels = [_row_label(row) for row in (qty_rows + internal_rows)[:5]]
-        events.append(
-            _event(
-                event_id=f"pos:{position_fingerprint(snapshot)}",
-                kind=KIND_POSITION,
-                title="Position mismatch",
-                message="Qty mismatch · " + " · ".join(labels),
-                meta={"count": len(qty_rows) + len(internal_rows)},
-            )
-        )
+def position_event(row: dict[str, Any]) -> dict[str, Any] | None:
+    """One open recon row: strategy, desk and broker quantities for a contract."""
+    fingerprint = str(row.get("fingerprint") or "")
+    if not fingerprint:
+        return None
+    contract = str(row.get("instrument") or row.get("security_id") or "").strip()
+    strategy_id = str(row.get("strategy_id") or "").strip()
+    quantities = (
+        f"strategy {row.get('strategy_qty', 0)}, desk {row.get('infra_qty', 0)}, broker {row.get('broker_qty', 0)}"
+    )
+    return _event(
+        key=f"pos:{fingerprint}",
+        kind=KIND_POSITION,
+        title="Position mismatch",
+        message=" · ".join(part for part in (strategy_id, contract, quantities) if part),
+        meta={
+            "strategy_id": strategy_id,
+            "security_id": row.get("security_id"),
+            "strategy_qty": row.get("strategy_qty"),
+            "infra_qty": row.get("infra_qty"),
+            "broker_qty": row.get("broker_qty"),
+        },
+    )
 
+
+def row_is_current(row: dict[str, Any], now: float, stale_sec: float) -> bool:
+    """False when recon has stopped stamping the row, for example after the broker logout."""
+    try:
+        stamped = datetime.fromisoformat(str(row.get("updated_at") or "").replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if stamped.tzinfo is None:
+        stamped = stamped.replace(tzinfo=timezone.utc)
+    return now - stamped.timestamp() <= stale_sec
+
+
+def pnl_event(snapshot: dict[str, Any]) -> dict[str, Any] | None:
+    """PnL on the smaller of ₹1000 and 10% of |broker total|."""
     desk = _num((snapshot.get("desk_pnl") or {}).get("total"))
-    broker_pnl = snapshot.get("broker_pnl")
-    if isinstance(broker_pnl, dict) and "total" in broker_pnl:
-        broker = _num(broker_pnl.get("total"))
-        mismatch, threshold = pnl_is_mismatch(desk, broker)
-        if mismatch:
-            delta = round(desk - broker, 2)
-            events.append(
-                _event(
-                    event_id=f"pnl:{pnl_fingerprint(snapshot, delta)}",
-                    kind=KIND_PNL,
-                    title="PnL mismatch",
-                    message=(
-                        f"PnL mismatch · desk {desk:.2f} · broker {broker:.2f} · "
-                        f"delta {delta:.2f} · threshold {threshold:.2f}"
-                    ),
-                    meta={"desk_total": desk, "broker_total": broker, "delta": delta, "threshold": threshold},
-                )
-            )
-    return events
+    broker = _num((snapshot.get("broker_pnl") or {}).get("total"))
+    mismatch, threshold = pnl_is_mismatch(desk, broker)
+    if not mismatch:
+        return None
+    delta = round(desk - broker, 2)
+    return _event(
+        key=f"pnl:{snapshot.get('broker') or ''}",
+        kind=KIND_PNL,
+        title="PnL mismatch",
+        message=(
+            f"PnL mismatch · desk {desk:.2f} · broker {broker:.2f} · "
+            f"delta {delta:.2f} · threshold {threshold:.2f}"
+        ),
+        meta={"desk_total": desk, "broker_total": broker, "delta": delta, "threshold": threshold},
+    )
 
 
-class FingerprintGate:
-    """Drop a repeated fingerprint until the window expires."""
+def has_broker_pnl(snapshot: dict[str, Any] | None) -> bool:
+    broker = (snapshot or {}).get("broker_pnl")
+    return isinstance(broker, dict) and "total" in broker
 
-    def __init__(self, window_sec: float) -> None:
-        self.window_sec = window_sec
-        self._seen: dict[str, float] = {}
 
-    def allow(self, fingerprint: str, now: float) -> bool:
-        previous = self._seen.get(fingerprint)
-        if previous is not None and (now - previous) < self.window_sec:
-            return False
-        self._seen[fingerprint] = now
-        return True
+class OpenProblems:
+    """Announce a problem once it is confirmed, repeat while it stays open, and report when it clears."""
+
+    def __init__(self, confirm_polls: int, repeat_sec: float) -> None:
+        self.confirm_polls = max(1, int(confirm_polls))
+        self.repeat_sec = repeat_sec
+        self._open: dict[str, dict[str, Any]] = {}
+
+    def update(
+        self, events: list[dict[str, Any]], now: float, *, unknown: set[str] | None = None
+    ) -> tuple[list[dict[str, Any]], list[str]]:
+        """Return (events to publish, ids to clear). ``unknown`` keys keep their state untouched."""
+        present = {str(event["key"]): event for event in events}
+        ready: list[dict[str, Any]] = []
+        cleared: list[str] = []
+        for key in [key for key in self._open if key not in present and key not in (unknown or set())]:
+            sent_id = self._open.pop(key)["id"]
+            if sent_id:
+                cleared.append(sent_id)
+        for key, event in present.items():
+            state = self._open.setdefault(key, {"polls": 0, "id": "", "sent": 0.0})
+            state["polls"] += 1
+            if state["polls"] < self.confirm_polls:
+                continue
+            if state["id"]:
+                if now - state["sent"] < self.repeat_sec:
+                    continue
+                cleared.append(state["id"])
+            state["id"] = f"{key}@{int(now)}"
+            state["sent"] = now
+            ready.append({**{name: value for name, value in event.items() if name != "key"}, "id": state["id"]})
+        return ready, cleared
