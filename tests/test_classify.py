@@ -43,7 +43,7 @@ def test_leg_target_is_silent_target():
 
 
 def test_leg_sl_and_stop_loss_are_silent_sl():
-    for tag in ("LegSL", "StopLoss"):
+    for tag in ("LegSL", "StrategySL", "StopLoss"):
         event = classify_execution(
             {
                 "execution_id": f"e-{tag}",

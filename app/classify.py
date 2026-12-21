@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 TARGET_TAGS = frozenset({"LegTarget", "Target"})
-SL_TAGS = frozenset({"LegSL", "MateSL", "PerLegSL", "TrailStop", "StopLoss", "PortfolioSL"})
+SL_TAGS = frozenset({"LegSL", "MateSL", "PerLegSL", "TrailStop", "StopLoss", "StrategySL", "PortfolioSL"})
 
 KIND_ENTRY_EXIT = "entry_exit"
 KIND_TARGET = "target"
